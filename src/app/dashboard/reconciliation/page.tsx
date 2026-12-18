@@ -311,6 +311,11 @@ export default function ReconciliationPage() {
   const [consolidationSystem, setConsolidationSystem] = useState<Record<ConsolidationHotel, SystemTotals> & { loaded: boolean }>({
     CSL: emptySystemTotals, NL: emptySystemTotals, CFEM: emptySystemTotals, loaded: false,
   });
+  // CFE Management pension lines added to CSL's/NL's System pension because they're
+  // on CFEM's schedule but missing from that hotel's own (see the Consolidation loader).
+  const [cfePensionTopUp, setCfePensionTopUp] = useState<Record<'CSL' | 'NL', { count: number; amount: number }>>({
+    CSL: { count: 0, amount: 0 }, NL: { count: 0, amount: 0 },
+  });
   const [consolidationEntries, setConsolidationEntries] = useState<ReconConsolidationEntry[]>([]);
 
   const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -704,9 +709,81 @@ export default function ReconciliationPage() {
       return (data ?? []) as ReconConsolidationEntry[];
     }
 
+    // Earlier months' pension schedules for one hotel, newest first (up to 12
+    // periods back) — used only to work out which bank account last paid a CFE
+    // employee who has dropped off this month's CSL/NL schedule (see
+    // cfePensionTopUp below).
+    async function loadPriorPensionSchedules(shortCode: 'CSL' | 'NL'): Promise<ParsedStatement[]> {
+      const h = hotels.find(x => x.short_code === shortCode);
+      if (!h) return [];
+      const { data: periods } = await supabase
+        .from('reconciliation_periods')
+        .select('id, period_year, period_month')
+        .eq('hotel_id', h.id)
+        .or(`period_year.lt.${year},and(period_year.eq.${year},period_month.lt.${month})`)
+        .order('period_year', { ascending: false })
+        .order('period_month', { ascending: false })
+        .limit(12);
+      if (!periods?.length) return [];
+      const { data: ups } = await supabase
+        .from('recon_uploads')
+        .select('period_id, parsed_data')
+        .in('period_id', periods.map(p => p.id))
+        .eq('upload_type', 'pension');
+      const byPeriod = new Map((ups ?? []).map((u: any) => [u.period_id, u.parsed_data as ParsedStatement]));
+      return periods.map(p => byPeriod.get(p.id)).filter((s): s is ParsedStatement => !!s);
+    }
+
     setConsolidationSystem(s => ({ ...s, loaded: false }));
-    Promise.all([loadUploadsByType('CSL'), loadUploadsByType('NL'), loadUploadsByType('CFEM'), loadEntries()]).then(
-      ([cslByType, nlByType, cfemByType, entries]) => {
+    Promise.all([
+      loadUploadsByType('CSL'), loadUploadsByType('NL'), loadUploadsByType('CFEM'), loadEntries(),
+      loadPriorPensionSchedules('CSL'), loadPriorPensionSchedules('NL'),
+    ]).then(
+      ([cslByType, nlByType, cfemByType, entries, cslPrior, nlPrior]) => {
+        // From Dec 2026 the fund administrator sends CSL's and NL's schedules WITHOUT
+        // the CFE Management staff, who come only on CFEM's own schedule — but the
+        // bank still pays them through CSL's / NL's accounts. Any CFEM schedule line
+        // found on NEITHER hotel's own schedule this month is added to the System
+        // figure of the hotel whose schedule last carried it (default CSL). Lines
+        // still on CSL's/NL's file are left alone, so nothing is double-counted.
+        // Matching is code + a shared name token: codes alone collide (CSL's own
+        // SAN001/MAK001/THA001/BAA001 are different people from CFEM's).
+        const nameTokens = (n: string) => new Set(
+          (n ?? '').toUpperCase().split(/[^A-Z]+/).filter(t => t.length >= 2 && !['MR', 'MRS', 'MS', 'MISS', 'DR'].includes(t)),
+        );
+        const normCode = (c: string) => (c ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+        const onSchedule = (line: ReconLine, stmt: ParsedStatement | undefined) => {
+          if (!stmt) return false;
+          const code = normCode(line.empCode);
+          const toks = nameTokens(line.name);
+          return stmt.lines.some(l => {
+            if (!code || normCode(l.empCode) !== code) return false;
+            for (const t of nameTokens(l.name)) if (toks.has(t)) return true;
+            return false;
+          });
+        };
+        const cfemPension = cfemByType.get('pension') as ParsedStatement | undefined;
+        const cslPension = cslByType.get('pension') as ParsedStatement | undefined;
+        const nlPension = nlByType.get('pension') as ParsedStatement | undefined;
+        const topUp: Record<'CSL' | 'NL', { count: number; amount: number }> = {
+          CSL: { count: 0, amount: 0 }, NL: { count: 0, amount: 0 },
+        };
+        // Only when both hotels' schedules are in — otherwise a line "missing" from
+        // a not-yet-uploaded file would be wrongly added to the other hotel.
+        if (cfemPension && cslPension && nlPension) {
+          for (const line of cfemPension.lines) {
+            if (onSchedule(line, cslPension) || onSchedule(line, nlPension)) continue;
+            let payer: 'CSL' | 'NL' = 'CSL';
+            for (let i = 0; i < Math.max(cslPrior.length, nlPrior.length); i++) {
+              if (onSchedule(line, nlPrior[i])) { payer = 'NL'; break; }
+              if (onSchedule(line, cslPrior[i])) { payer = 'CSL'; break; }
+            }
+            topUp[payer].count += 1;
+            topUp[payer].amount += line.bankAmount ?? line.amount ?? 0;
+          }
+        }
+        setCfePensionTopUp(topUp);
+
         // Pension's Consolidation figure is the combined EE+ER contribution — what
         // actually gets paid to the fund administrator — not the EE-only `total` used
         // everywhere else (Deductions Check compares EE-only against payroll's own
@@ -749,7 +826,7 @@ export default function ReconciliationPage() {
             basic_salary: netSalary,
             furnmart: get('furnmart'), afritec: get('afritec'), topline: get('topline'),
             cbstores: get('cbstores'), bodulo: get('bodulo'),
-            pension: getPensionBank(byType),
+            pension: getPensionBank(byType) + topUp[shortCode].amount,
           };
         }
 
@@ -3483,6 +3560,14 @@ export default function ReconciliationPage() {
                                       />
                                     ) : (
                                       <span className="tabular-nums">{fmtCents(sys, country)}</span>
+                                    )}
+                                    {li === 'pension' && h !== 'CFEM' && cfePensionTopUp[h].count > 0 && (
+                                      <div
+                                        className="text-[10px] text-muted-foreground leading-tight"
+                                        title="On CFEM's pension schedule but not on this hotel's own schedule this month; added because this account paid them last time they appeared."
+                                      >
+                                        incl. CFE {cfePensionTopUp[h].count} × {fmtCents(cfePensionTopUp[h].amount, country)}
+                                      </div>
                                     )}
                                   </td>
                                 );
