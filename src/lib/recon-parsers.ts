@@ -60,6 +60,8 @@ export interface PayrollLine {
   bonusCommission?: number;     // 5300 - Commission
   annualBonus?: number;         // 5200 - Annual Bonus (CFEM/ILG "bonus" section, Pom Pom "bonus" column) — added to ITW8 BonusCommission for December exports only
   severanceNonTaxable?: number; // 5771 - Severance Pay - Non Taxable Portion
+  retrenchmentPackage?: number; // ILG "Sev No/Tax" + "Severance Tax" (whole amount) — ITW8 RetrenchmentPackage
+  retrenchmentDate?: string;    // dd/mm/yyyy — the "TERM" date on the retrenchment line, for ITW8 RetrenchmentPaymentDate
   gratuityTaxed?: number;       // CFEM's "Gratuity Taxed" section — ITW8 SeverancePayGratuity
   gratuityNoTax?: number;       // CFEM's "Gratuity No Tax" section — ITW8 ExemptionAmount
   housingBenefit?: number;      // CFEM's "LIST OF: Housing Allowance" section — maps to ITW8 BenefitsHousing
@@ -1082,6 +1084,7 @@ interface IlgListLine {
   empCode: string;
   name: string;
   values: number[];
+  termDate?: string; // "TERM DD/MM/YYYY" trailing note, when present
 }
 
 function parseIlgListSections(text: string): Map<string, IlgListLine[]> {
@@ -1110,7 +1113,8 @@ function parseIlgListSections(text: string): Map<string, IlgListLine[]> {
     const empCode = normalizeCode(codeMatch[1]);
     const name = raw.slice(codeMatch[0].length, nums[0].index).replace(/\s+/g, ' ').trim();
     if (!name) continue; // guards against a stray numeric-only line
-    current.push({ empCode, name, values: nums.map(n => parseFloat(n[0]) || 0) });
+    const termDate = raw.match(/TERM\s+(\d{2}\/\d{2}\/\d{4})/i)?.[1];
+    current.push({ empCode, name, values: nums.map(n => parseFloat(n[0]) || 0), termDate });
   }
   return sections;
 }
@@ -1162,6 +1166,22 @@ export function parseIlgPayrollList(text: string, fileName: string): ParsedPayro
   // Annual bonus section (CFEM December export) — kept as annualBonus; the
   // BURS page adds it to ITW8 BonusCommission for a December export only.
   const bonusLines = findIlgListSection(sections, ['bonus']);
+  // ILG retrenchment (Dec 2026, user decisions): severance comes as two equal
+  // halves, "Sev No/Tax" and "Severance Tax". The WHOLE amount goes to ITW8
+  // RetrenchmentPackage (BURS applies any exemption), dated with the line's
+  // TERM date. Matched on these exact ILG labels, so CFEM's "Severance N/Tax"
+  // keeps its existing SeverancePayGratuity mapping.
+  const retrenchNoTaxLines = sections.get('sev no/tax') ?? [];
+  const retrenchTaxLines = sections.get('severance tax') ?? [];
+  // OtherPayments for this format (user decision, Dec 2026): Notice Pay,
+  // Leave Paid Out, Tips ("Gratuity Tips") and Night Allowance. Note "night"
+  // also matches CFEM's "Night Shift All" section.
+  const otherPaySections = [
+    findIlgListSection(sections, ['notice']),
+    findIlgListSection(sections, ['leave paid', 'leave pay']),
+    findIlgListSection(sections, ['tips']),
+    findIlgListSection(sections, ['night']),
+  ];
 
   const byCode = (lns: IlgListLine[]) => new Map(lns.map(l => [l.empCode, l]));
   const payeByCode = byCode(payeLines);
@@ -1170,6 +1190,9 @@ export function parseIlgPayrollList(text: string, fileName: string): ParsedPayro
   const severanceByCode = byCode(severanceNonTaxLines);
   const housingByCode = byCode(housingLines);
   const bonusByCode = byCode(bonusLines);
+  const retrenchNoTaxByCode = byCode(retrenchNoTaxLines);
+  const retrenchTaxByCode = byCode(retrenchTaxLines);
+  const otherPayByCode = otherPaySections.map(byCode);
   const gratuityNoTaxByCode = byCode(gratuityNoTaxLines);
   const gratuityTaxedByCode = byCode(gratuityTaxedLines);
 
@@ -1191,12 +1214,17 @@ export function parseIlgPayrollList(text: string, fileName: string): ParsedPayro
     const gratuityTaxed = empAmount(gratuityTaxedByCode.get(s.empCode));
     const housingBenefit = housingByCode.get(s.empCode)?.values[0] ?? 0;
     const annualBonus = empAmount(bonusByCode.get(s.empCode));
+    const rNo = retrenchNoTaxByCode.get(s.empCode);
+    const rTax = retrenchTaxByCode.get(s.empCode);
+    const retrenchmentPackage = empAmount(rNo) + empAmount(rTax);
+    const retrenchmentDate = rNo?.termDate ?? rTax?.termDate ?? s.termDate;
+    const otherPayments = otherPayByCode.reduce((sum, m) => sum + empAmount(m.get(s.empCode)), 0);
     return {
       empCode: s.empCode,
       name: s.name,
       idNumber: '',
       basic,
-      incomeTotal: basic,
+      incomeTotal: basic + otherPayments,
       furnmart: 0, cbStores: 0, bodulo: 0,
       pensionEe,
       paye,
@@ -1204,8 +1232,11 @@ export function parseIlgPayrollList(text: string, fileName: string): ParsedPayro
       afritecLoans: 0, toplineLoans: 0, staffLoans: 0,
       deductionTotal: paye + pensionEe,
       nettPay: basic - paye - pensionEe,
+      otherPayments,
       bonusCommission,
       severanceNonTaxable,
+      retrenchmentPackage,
+      retrenchmentDate: retrenchmentPackage > 0 ? retrenchmentDate : undefined,
       gratuityTaxed,
       gratuityNoTax,
       housingBenefit,

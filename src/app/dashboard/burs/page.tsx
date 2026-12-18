@@ -170,7 +170,9 @@ function matchTaxpayers(
   const matched: TaxpayerRow[] = [];
   const unmatched: TaxpayerRow[] = [];
   for (const line of parsed.lines) {
-    if (!(line.paye > 0)) continue;
+    // Retrenched staff are reported even with no PAYE, so their
+    // RetrenchmentPackage reaches BURS (user decision, Dec 2026).
+    if (!(line.paye > 0) && !((line.retrenchmentPackage ?? 0) > 0)) continue;
     const employee = find(line);
     const row: TaxpayerRow = { line, employee, hotel: hotelForEmployee() };
     matched.push(row);
@@ -233,8 +235,14 @@ function buildItw8Csv(rows: TaxpayerRow[], calendarYear: number, calendarMonth: 
       '0', '0', '0',
       money(severancePayGratuity),
       severanceDate,
-      '', // RetrenchmentPaymentDate
-      '0', '0', '0',
+      // RetrenchmentPaymentDate + RetrenchmentPackage — ILG retrenchment
+      // (Sev No/Tax + Severance Tax, whole amount), dated with the file's TERM
+      // date, else the 25th of the period like severance.
+      line.retrenchmentPackage
+        ? (line.retrenchmentDate || `25/${String(calendarMonth).padStart(2, '0')}/${calendarYear}`)
+        : '',
+      money(line.retrenchmentPackage ?? 0),
+      '0', '0', // PensionCashout, PensionTotalFund
       '', // PensionPaymentDate
       money(otherPayments),
       money(line.pensionEe),
@@ -626,7 +634,7 @@ export default function BursPage() {
         acc.pension += line.pensionEe;
         acc.commission += d.bonusCommission;
         acc.housing += line.housingBenefit ?? 0;
-        acc.severance += d.severancePayGratuity;
+        acc.severance += d.severancePayGratuity + (line.retrenchmentPackage ?? 0);
         acc.other += d.otherPayments;
         acc.paye += line.paye;
         return acc;
@@ -916,7 +924,7 @@ export default function BursPage() {
                 {taxpayerTab === 'combined' && (
                   <th className="text-right px-5 py-2.5 font-medium text-muted-foreground">Housing Benefit</th>
                 )}
-                <th className="text-right px-5 py-2.5 font-medium text-muted-foreground">Severance/Gratuity</th>
+                <th className="text-right px-5 py-2.5 font-medium text-muted-foreground" title="ITW8 SeverancePayGratuity + RetrenchmentPackage">Severance/Gratuity/Retrenchment</th>
                 <th className="text-right px-5 py-2.5 font-medium text-muted-foreground">Other Income</th>
                 <th className="text-right px-5 py-2.5 font-medium text-muted-foreground">Tax Deducted</th>
               </tr>
@@ -947,7 +955,7 @@ export default function BursPage() {
                     {taxpayerTab === 'combined' && (
                       <td className="px-5 py-2.5 text-right font-mono text-muted-foreground">{line.housingBenefit ? line.housingBenefit.toLocaleString('en-ZA') : '—'}</td>
                     )}
-                    <td className="px-5 py-2.5 text-right font-mono text-muted-foreground">{severancePayGratuity ? severancePayGratuity.toLocaleString('en-ZA') : '—'}</td>
+                    <td className="px-5 py-2.5 text-right font-mono text-muted-foreground">{severancePayGratuity + (line.retrenchmentPackage ?? 0) ? (severancePayGratuity + (line.retrenchmentPackage ?? 0)).toLocaleString('en-ZA') : '—'}</td>
                     <td className="px-5 py-2.5 text-right font-mono text-muted-foreground">{otherPayments ? otherPayments.toLocaleString('en-ZA') : '—'}</td>
                     <td className="px-5 py-2.5 text-right font-mono">{line.paye.toLocaleString('en-ZA')}</td>
                   </tr>
