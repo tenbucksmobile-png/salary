@@ -188,8 +188,10 @@ function matchTaxpayers(
 // Basic derivation for OtherPayments, and 0 for the other two. Shared by
 // the ITW8 export and the on-screen Taxpayers table so the two never
 // disagree on what "Commission"/"Other Income" mean for a given row.
-function itw8DerivedFields(line: PayrollLine): { bonusCommission: number; otherPayments: number; severancePayGratuity: number } {
-  const bonusCommission = line.bonusCommission ?? 0;
+// The 5200 Annual Bonus (line.annualBonus) counts in BonusCommission for a
+// December export only — the December bonus (user instruction 2026-12-18).
+function itw8DerivedFields(line: PayrollLine, calendarMonth: number): { bonusCommission: number; otherPayments: number; severancePayGratuity: number } {
+  const bonusCommission = (line.bonusCommission ?? 0) + (calendarMonth === 12 ? (line.annualBonus ?? 0) : 0);
   const otherPayments = line.otherPayments ?? Math.max(0, (line.incomeTotal || 0) - (line.basic || 0) - bonusCommission);
   // Gratuity (CFEM): SeverancePayGratuity carries the WHOLE gratuity
   // ("Gratuity Taxed" + "Gratuity No Tax") — BURS applies the 50% exemption
@@ -207,7 +209,7 @@ function buildItw8Csv(rows: TaxpayerRow[], calendarYear: number, calendarMonth: 
   lines.push(csvRow([String(taxYear), String(taxMonth), tin, employerName]));
   lines.push(csvRow(ITW8_COLUMNS));
   for (const { line, employee } of rows) {
-    const { bonusCommission, otherPayments, severancePayGratuity } = itw8DerivedFields(line);
+    const { bonusCommission, otherPayments, severancePayGratuity } = itw8DerivedFields(line, calendarMonth);
     // A severance payment requires a payment date on the ITW8 — confirmed
     // convention: the 25th of the selected export period's month, not each
     // employee's own pay date (no per-employee severance date exists upstream).
@@ -619,7 +621,7 @@ export default function BursPage() {
   const taxpayerTotals = useMemo(() => {
     const sum = (rows: TaxpayerRow[]) => rows.reduce(
       (acc, { line }) => {
-        const d = itw8DerivedFields(line);
+        const d = itw8DerivedFields(line, month);
         acc.basic += line.basic;
         acc.pension += line.pensionEe;
         acc.commission += d.bonusCommission;
@@ -638,7 +640,7 @@ export default function BursPage() {
           .map(g => ({ label: g.label, ...sum(g.rows) }))
       : [];
     return { groups, grand: sum(activeTaxpayerRows) };
-  }, [activeTaxpayerRows, taxpayerTab]);
+  }, [activeTaxpayerRows, taxpayerTab, month]);
 
   const missingOmangAmongTaxpayers = activeTaxpayerRows.filter(r => !(r.employee?.id_number || r.line.idNumber || '').trim());
 
@@ -922,7 +924,7 @@ export default function BursPage() {
             <tbody className="divide-y">
               {activeTaxpayerRows.map(({ line, employee, hotel, ftc }, i) => {
                 const idNumber = employee?.id_number || line.idNumber || '';
-                const { bonusCommission, otherPayments, severancePayGratuity } = itw8DerivedFields(line);
+                const { bonusCommission, otherPayments, severancePayGratuity } = itw8DerivedFields(line, month);
                 return (
                   <tr key={`${employee?.id ?? line.empCode}-${i}`} className={!employee ? 'bg-amber-50/50' : undefined}>
                     <td className="px-5 py-2.5 text-muted-foreground">

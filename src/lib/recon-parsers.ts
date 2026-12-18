@@ -58,6 +58,7 @@ export interface PayrollLine {
   // buildItw8Csv() falls back to its incomeTotal-basic derivation for those.
   otherPayments?: number;       // 1000 - Overtime PPHoliday, 1003 - General Staff Tip, 1004 - Notice pay, 5321/5323 - Overtime — NOT 1001 (Maternity Leave-NegativeIncome, confirmed a different item despite the similar numbering)
   bonusCommission?: number;     // 5300 - Commission
+  annualBonus?: number;         // 5200 - Annual Bonus (CFEM/ILG "bonus" section, Pom Pom "bonus" column) — added to ITW8 BonusCommission for December exports only
   severanceNonTaxable?: number; // 5771 - Severance Pay - Non Taxable Portion
   gratuityTaxed?: number;       // CFEM's "Gratuity Taxed" section — ITW8 SeverancePayGratuity
   gratuityNoTax?: number;       // CFEM's "Gratuity No Tax" section — ITW8 ExemptionAmount
@@ -728,6 +729,9 @@ export async function parsePayrollXlsx(buf: ArrayBuffer, fileName: string): Prom
   const col5321Ot15     = col(/\b5321\b/);
   const col5323Ot2      = col(/\b5323\b/);
   const col5300Comm     = col(/\b5300\b/);
+  // 5200 - Annual Bonus: kept as its own field. The BURS page adds it to ITW8
+  // BonusCommission for a December export only (2026-12-18, user instruction).
+  const col5200Bonus    = col(/\b5200\b/);
   const col5771Sever    = col(/\b5771\b/);
   const colFurnmart    = col('furnmart');
   const colCbStores    = col(/cb.?stores/);
@@ -813,6 +817,7 @@ export async function parsePayrollXlsx(buf: ArrayBuffer, fileName: string): Prom
       nettPay: n(row, colNett),
       otherPayments: n(row, col1000Overtime) + n(row, col1003Tip) + n(row, col1004Notice) + n(row, col5321Ot15) + n(row, col5323Ot2),
       bonusCommission: n(row, col5300Comm),
+      annualBonus: n(row, col5200Bonus),
       severanceNonTaxable: n(row, col5771Sever),
     });
   }
@@ -881,6 +886,9 @@ function parsePomPomPayrollXlsx(rows: any[][], fileName: string): ParsedPayroll 
   // "Other Payments" (Aug 2026 HR export) or "Other Income" (Sep 2026 HR
   // export — same column, relabelled; before this match it silently read 0).
   const colOtherPayments = col(/other\s*(payments?|income)/);
+  // Annual bonus column (December) — kept as annualBonus; the BURS page adds
+  // it to ITW8 BonusCommission for a December export only.
+  const colBonus = col(/bonus/);
 
   // Amounts in the HR export are formatted strings ("2,940.00", padded with
   // spaces) rather than raw numbers, and a blank PAYE cell comes through as
@@ -945,6 +953,7 @@ function parsePomPomPayrollXlsx(rows: any[][], fileName: string): ParsedPayroll 
       idNumber: colOmang >= 0 ? String(row[colOmang] || '').trim() : '',
       basic,
       incomeTotal,
+      annualBonus: n(row, colBonus),
       furnmart: 0,
       cbStores: 0,
       bodulo: 0,
@@ -1150,6 +1159,9 @@ export function parseIlgPayrollList(text: string, fileName: string): ParsedPayro
   // either label (or "Housing"/"Perks"/"Accom" in some other combination)
   // resolves to the same field.
   const housingLines = findIlgListSection(sections, ['housing', 'perks', 'accom']);
+  // Annual bonus section (CFEM December export) — kept as annualBonus; the
+  // BURS page adds it to ITW8 BonusCommission for a December export only.
+  const bonusLines = findIlgListSection(sections, ['bonus']);
 
   const byCode = (lns: IlgListLine[]) => new Map(lns.map(l => [l.empCode, l]));
   const payeByCode = byCode(payeLines);
@@ -1157,6 +1169,7 @@ export function parseIlgPayrollList(text: string, fileName: string): ParsedPayro
   const commissionByCode = byCode(commissionLines);
   const severanceByCode = byCode(severanceNonTaxLines);
   const housingByCode = byCode(housingLines);
+  const bonusByCode = byCode(bonusLines);
   const gratuityNoTaxByCode = byCode(gratuityNoTaxLines);
   const gratuityTaxedByCode = byCode(gratuityTaxedLines);
 
@@ -1177,6 +1190,7 @@ export function parseIlgPayrollList(text: string, fileName: string): ParsedPayro
     const gratuityNoTax = empAmount(gratuityNoTaxByCode.get(s.empCode));
     const gratuityTaxed = empAmount(gratuityTaxedByCode.get(s.empCode));
     const housingBenefit = housingByCode.get(s.empCode)?.values[0] ?? 0;
+    const annualBonus = empAmount(bonusByCode.get(s.empCode));
     return {
       empCode: s.empCode,
       name: s.name,
@@ -1195,6 +1209,7 @@ export function parseIlgPayrollList(text: string, fileName: string): ParsedPayro
       gratuityTaxed,
       gratuityNoTax,
       housingBenefit,
+      annualBonus,
     };
   });
 
