@@ -68,7 +68,7 @@ There is no dedicated `typecheck` or `lint` script — `npm run build` is the fa
 ```powershell
 $env:NODE_TLS_REJECT_UNAUTHORIZED="0"; vercel --prod
 ```
-Production URL: **https://ihg-salary-topaz.vercel.app** — Vercel project `marius-projects-ce903021/ihg-salary`, connected to `tenbucksmobile-png/salary` on GitHub (auto-deploys on push to `master`).
+Production URL: **https://ihg-salary.vercel.app** — Vercel project `tenbucksmobile-8550s-projects/ihg-salary`, connected to `tenbucksmobile-png/salary` on GitHub (auto-deploys on push to `master`). The local Vercel CLI link points at this project. A second project, `marius-projects-ce903021/ihg-salary` (ihg-salary-topaz.vercel.app), is the wrong one and is being deactivated (user, 2026-12-18); ignore it.
 
 ---
 
